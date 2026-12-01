@@ -10,11 +10,15 @@ async function startServer() {
   await connectDB();
 
   const server = http.createServer(app);
+  const corsOptions = app.get('corsOptions') || {
+    origin: config.frontendUrl,
+    credentials: true,
+  };
+
   const io = new Server(server, {
     cors: {
-      origin: config.frontendUrl,
+      ...corsOptions,
       methods: ['GET', 'POST'],
-      credentials: true,
     },
   });
 

@@ -1,6 +1,7 @@
 import axios from 'axios';
 
-const API_BASE = import.meta.env.VITE_API_URL || '';
+const rawApiBase = (import.meta.env.VITE_API_URL || '').trim();
+const API_BASE = rawApiBase.replace(/\/+$/, '').replace(/\/api$/, '');
 
 // In-memory access token (immune to XSS localStorage reads)
 let accessToken = null;

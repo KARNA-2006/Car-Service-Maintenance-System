@@ -52,25 +52,26 @@ function signRefreshToken(user) {
   );
 }
 
-function setRefreshCookie(res, refreshToken) {
+function getRefreshCookieOptions(includeMaxAge = false) {
   const isProd = config.nodeEnv === 'production';
-  res.cookie('refreshToken', refreshToken, {
+  const options = {
     httpOnly: true,
     secure: isProd,
-    sameSite: isProd ? 'strict' : 'lax',
+    sameSite: isProd ? 'none' : 'lax',
     path: '/api/auth',
-    maxAge: 7 * 24 * 60 * 60 * 1000,
-  });
+  };
+  if (includeMaxAge) {
+    options.maxAge = 7 * 24 * 60 * 60 * 1000;
+  }
+  return options;
+}
+
+function setRefreshCookie(res, refreshToken) {
+  res.cookie('refreshToken', refreshToken, getRefreshCookieOptions(true));
 }
 
 function clearRefreshCookie(res) {
-  const isProd = config.nodeEnv === 'production';
-  res.clearCookie('refreshToken', {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: isProd ? 'strict' : 'lax',
-    path: '/api/auth',
-  });
+  res.clearCookie('refreshToken', getRefreshCookieOptions(false));
 }
 
 function sanitizeUser(user) {

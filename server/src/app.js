@@ -25,18 +25,32 @@ const storeRoutes = require('./routes/storeRoutes');
 
 const app = express();
 
+const rawOrigins = config.frontendUrl || process.env.FRONTEND_URL || 'http://localhost:5173';
+const allowedOrigins = (Array.isArray(rawOrigins) ? rawOrigins : String(rawOrigins).split(','))
+  .map((origin) => origin.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+const corsOptions = {
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalizedOrigin = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes('*') || allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+    return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  },
+  credentials: true,
+};
+
+app.set('corsOptions', corsOptions);
+
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
 
-app.use(
-  cors({
-    origin: config.frontendUrl,
-    credentials: true,
-  })
-);
+app.use(cors(corsOptions));
 
 app.use(cookieParser());
 app.use(express.json({ limit: '2mb' }));
