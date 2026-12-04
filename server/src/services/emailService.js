@@ -10,7 +10,7 @@ const ALLOWED_EMAIL_CATEGORIES = Object.freeze({
 
 let resendClient = null;
 
-// Create Resend client only when first required.
+// Initialize Resend only once.
 function getResendClient() {
   const apiKey = process.env.RESEND_API_KEY;
 
@@ -34,17 +34,38 @@ function getEmailFrom() {
 
 function wrapHtmlLayout(title, bodyHtml, footerNote) {
   return `
-    <div style="font-family: 'Segoe UI', Arial, sans-serif; background:#0f172a; padding:24px; color:#e2e8f0;">
-      <div style="max-width:600px; margin:0 auto; background:#1e293b; border:1px solid #334155; border-radius:10px; overflow:hidden;">
-        <div style="background:#0f172a; padding:20px 24px; border-bottom:2px solid #f59e0b;">
-          <h1 style="margin:0; font-size:20px; color:#ffffff;">ApexAuto Service Centre</h1>
-          <p style="margin:4px 0 0; font-size:13px; color:#94a3b8;">${title}</p>
+    <div style="font-family: 'Segoe UI', Arial, sans-serif;
+      background:#0f172a; padding:24px; color:#e2e8f0;">
+
+      <div style="max-width:600px; margin:0 auto;
+        background:#1e293b; border:1px solid #334155;
+        border-radius:10px; overflow:hidden;">
+
+        <div style="background:#0f172a; padding:20px 24px;
+          border-bottom:2px solid #f59e0b;">
+
+          <h1 style="margin:0; font-size:20px; color:#ffffff;">
+            ApexAuto Service Centre
+          </h1>
+
+          <p style="margin:4px 0 0; font-size:13px; color:#94a3b8;">
+            ${title}
+          </p>
         </div>
-        <div style="padding:24px; line-height:1.6; color:#e2e8f0; font-size:14px;">
+
+        <div style="padding:24px; line-height:1.6;
+          color:#e2e8f0; font-size:14px;">
+
           ${bodyHtml}
+
         </div>
-        <div style="background:#0f172a; padding:14px 24px; font-size:12px; color:#94a3b8; border-top:1px solid #334155;">
+
+        <div style="background:#0f172a; padding:14px 24px;
+          font-size:12px; color:#94a3b8;
+          border-top:1px solid #334155;">
+
           ${footerNote}
+
         </div>
       </div>
     </div>
@@ -53,8 +74,11 @@ function wrapHtmlLayout(title, bodyHtml, footerNote) {
 
 /**
  * Central email delivery function.
- * Supports only four approved email categories.
- * Uses Resend API instead of SMTP/Nodemailer.
+ *
+ * Only four email categories are permitted:
+ * OTP, INVOICE, PROMOTION, MAINTENANCE_REMINDER.
+ *
+ * Uses Resend API instead of Gmail SMTP.
  */
 async function sendPolicyEmail({
   category,
@@ -64,6 +88,7 @@ async function sendPolicyEmail({
   text,
   attachments = [],
 }) {
+  // Enforce the email policy.
   if (!Object.values(ALLOWED_EMAIL_CATEGORIES).includes(category)) {
     throw new Error(
       `Email policy violation: category "${category}" is strictly forbidden.`
@@ -72,38 +97,37 @@ async function sendPolicyEmail({
 
   const resend = getResendClient();
 
+  // Handle missing API key.
   if (!resend) {
+    console.error('Resend API key is not configured.');
+
     return {
       sent: false,
       skipped: true,
-      reason: 'Resend API key is not configured',
+      reason: 'RESEND_API_KEY is not configured',
     };
   }
 
   try {
-    // Convert PDF buffers into Base64 for Resend.
-    const resendAttachments = attachments.map((attachment) => ({
-      filename: attachment.filename,
-      content: Buffer.isBuffer(attachment.content)
-        ? attachment.content.toString('base64')
-        : attachment.content,
-      contentType: attachment.contentType,
-    }));
-
     const { data, error } = await resend.emails.send({
       from: getEmailFrom(),
-      to: Array.isArray(to) ? to : [to],
+      to,
       subject,
       html,
       text,
-      ...(resendAttachments.length > 0
-        ? { attachments: resendAttachments }
-        : {}),
+
+      // Supports invoice PDF attachments.
+      attachments: attachments.map((attachment) => ({
+        filename: attachment.filename,
+        content: attachment.content,
+        contentType: attachment.contentType,
+      })),
     });
 
+    // Resend can return an API error without throwing.
     if (error) {
       console.error(
-        `Email send error (${category} to ${to}):`,
+        `Resend email error (${category} to ${to}):`,
         error.message
       );
 
@@ -115,15 +139,15 @@ async function sendPolicyEmail({
     }
 
     console.log(
-      `Email sent successfully (${category} to ${to}):`,
-      data?.id
+      `Email sent successfully (${category} to ${to}). Resend ID: ${data.id}`
     );
 
     return {
       sent: true,
       skipped: false,
-      messageId: data?.id,
+      messageId: data.id,
     };
+
   } catch (error) {
     console.error(
       `Email send error (${category} to ${to}):`,
@@ -138,9 +162,9 @@ async function sendPolicyEmail({
   }
 }
 
-
 // ==========================================
 // 1. OTP EMAIL
+// Registration and password reset
 // ==========================================
 
 async function sendOtpEmail({
@@ -167,17 +191,34 @@ async function sendOtpEmail({
   const text = `Hello ${name},
 
 Your ${isPasswordReset ? 'password reset' : 'verification'} OTP is: ${otp}
+
 This code expires in ${expiresInMinutes} minutes.
+
 If you did not request this code, please ignore this email.`;
 
   const html = wrapHtmlLayout(
     headerTitle,
+
     `<p>Hello <strong>${name}</strong>,</p>
+
      <p>${actionLine}</p>
-     <div style="margin:20px 0; padding:16px; background:#0f172a; border:1px dashed #f59e0b; border-radius:8px; text-align:center;">
-       <span style="font-size:28px; font-weight:700; letter-spacing:6px; color:#f59e0b;">${otp}</span>
+
+     <div style="margin:20px 0; padding:16px;
+       background:#0f172a; border:1px dashed #f59e0b;
+       border-radius:8px; text-align:center;">
+
+       <span style="font-size:28px; font-weight:700;
+         letter-spacing:6px; color:#f59e0b;">
+         ${otp}
+       </span>
+
      </div>
-     <p>This OTP is valid for <strong>${expiresInMinutes} minutes</strong>. Never share it with anyone.</p>`,
+
+     <p>This OTP is valid for
+       <strong>${expiresInMinutes} minutes</strong>.
+       Never share it with anyone.
+     </p>`,
+
     'This is an automated authentication email from ApexAuto Service Centre.'
   );
 
@@ -190,9 +231,9 @@ If you did not request this code, please ignore this email.`;
   });
 }
 
-
 // ==========================================
 // 2. INVOICE EMAIL
+// Invoice with optional PDF attachment
 // ==========================================
 
 async function sendInvoiceEmail({
@@ -204,7 +245,8 @@ async function sendInvoiceEmail({
 }) {
   const reg = vehicle?.registrationNumber || 'Vehicle';
 
-  const subject = `Invoice ${invoice.invoiceNumber} — ApexAuto Service Centre`;
+  const subject =
+    `Invoice ${invoice.invoiceNumber} — ApexAuto Service Centre`;
 
   const itemsText = invoice.items
     .map(
@@ -233,18 +275,36 @@ ${itemsText}`;
     .map(
       (item) =>
         `<tr>
-          <td style="padding:8px; border-bottom:1px solid #334155;">${item.title}</td>
-          <td style="padding:8px; border-bottom:1px solid #334155; text-align:center;">${item.quantity}</td>
-          <td style="padding:8px; border-bottom:1px solid #334155; text-align:right;">&#8377;${item.lineTotal.toFixed(2)}</td>
+          <td style="padding:8px; border-bottom:1px solid #334155;">
+            ${item.title}
+          </td>
+
+          <td style="padding:8px; border-bottom:1px solid #334155;
+            text-align:center;">
+            ${item.quantity}
+          </td>
+
+          <td style="padding:8px; border-bottom:1px solid #334155;
+            text-align:right;">
+            &#8377;${item.lineTotal.toFixed(2)}
+          </td>
         </tr>`
     )
     .join('');
 
   const html = wrapHtmlLayout(
     `Invoice ${invoice.invoiceNumber}`,
+
     `<p>Hello <strong>${customerName}</strong>,</p>
-     <p>Your service invoice for <strong>${reg}</strong> has been issued. Summary below:</p>
-     <table style="width:100%; border-collapse:collapse; margin:16px 0; font-size:13px;">
+
+     <p>Your service invoice for
+       <strong>${reg}</strong> has been issued.
+       Summary below:
+     </p>
+
+     <table style="width:100%; border-collapse:collapse;
+       margin:16px 0; font-size:13px;">
+
        <thead>
          <tr style="background:#0f172a; color:#94a3b8;">
            <th style="padding:8px; text-align:left;">Item</th>
@@ -252,15 +312,45 @@ ${itemsText}`;
            <th style="padding:8px; text-align:right;">Amount</th>
          </tr>
        </thead>
-       <tbody>${itemsRows}</tbody>
+
+       <tbody>
+         ${itemsRows}
+       </tbody>
+
      </table>
-     <div style="background:#0f172a; padding:14px; border-radius:8px;">
-       <p style="margin:4px 0;">Subtotal: <strong>&#8377;${invoice.subtotal.toFixed(2)}</strong></p>
-       <p style="margin:4px 0;">Discount: <strong>-&#8377;${invoice.discountTotal.toFixed(2)}</strong></p>
-       <p style="margin:4px 0;">GST (${invoice.taxRate}%): <strong>&#8377;${invoice.taxAmount.toFixed(2)}</strong></p>
-       <p style="margin:8px 0 4px; font-size:16px; color:#f59e0b;">Grand Total: <strong>&#8377;${invoice.grandTotal.toFixed(2)}</strong></p>
-       <p style="margin:4px 0;">Paid: &#8377;${invoice.amountPaid.toFixed(2)} | Balance Due: <strong>&#8377;${invoice.balanceDue.toFixed(2)}</strong> (${invoice.paymentStatus})</p>
+
+     <div style="background:#0f172a; padding:14px;
+       border-radius:8px;">
+
+       <p style="margin:4px 0;">
+         Subtotal:
+         <strong>&#8377;${invoice.subtotal.toFixed(2)}</strong>
+       </p>
+
+       <p style="margin:4px 0;">
+         Discount:
+         <strong>-&#8377;${invoice.discountTotal.toFixed(2)}</strong>
+       </p>
+
+       <p style="margin:4px 0;">
+         GST (${invoice.taxRate}%):
+         <strong>&#8377;${invoice.taxAmount.toFixed(2)}</strong>
+       </p>
+
+       <p style="margin:8px 0 4px; font-size:16px; color:#f59e0b;">
+         Grand Total:
+         <strong>&#8377;${invoice.grandTotal.toFixed(2)}</strong>
+       </p>
+
+       <p style="margin:4px 0;">
+         Paid: &#8377;${invoice.amountPaid.toFixed(2)}
+         | Balance Due:
+         <strong>&#8377;${invoice.balanceDue.toFixed(2)}</strong>
+         (${invoice.paymentStatus})
+       </p>
+
      </div>`,
+
     'You can also view and pay your invoice anytime from your ApexAuto Customer Portal.'
   );
 
@@ -284,9 +374,9 @@ ${itemsText}`;
   });
 }
 
-
 // ==========================================
 // 3. PROMOTIONAL EMAIL
+// Offers and coupon codes
 // ==========================================
 
 async function sendPromotionalEmail({
@@ -301,7 +391,8 @@ async function sendPromotionalEmail({
 
   const expiryStr = new Date(offer.expiryDate).toLocaleDateString('en-IN');
 
-  const subject = `${offer.name} (${discountLabel}) — ApexAuto Special Offer`;
+  const subject =
+    `${offer.name} (${discountLabel}) — ApexAuto Special Offer`;
 
   const text = `Hello ${customerName},
 
@@ -314,14 +405,35 @@ Valid Until: ${expiryStr}`;
 
   const html = wrapHtmlLayout(
     'Exclusive Service Offer',
+
     `<p>Hello <strong>${customerName}</strong>,</p>
-     <h2 style="margin:0 0 8px; color:#f59e0b;">${offer.name}</h2>
+
+     <h2 style="margin:0 0 8px; color:#f59e0b;">
+       ${offer.name}
+     </h2>
+
      <p>${offer.description}</p>
-     <div style="margin:18px 0; padding:16px; background:#0f172a; border:1px solid #f59e0b; border-radius:8px; text-align:center;">
-       <div style="font-size:12px; color:#94a3b8;">USE COUPON CODE</div>
-       <div style="font-size:24px; font-weight:700; color:#ffffff; margin:6px 0;">${offer.code}</div>
-       <div style="font-size:14px; color:#f59e0b; font-weight:600;">${discountLabel} • Valid until ${expiryStr}</div>
+
+     <div style="margin:18px 0; padding:16px;
+       background:#0f172a; border:1px solid #f59e0b;
+       border-radius:8px; text-align:center;">
+
+       <div style="font-size:12px; color:#94a3b8;">
+         USE COUPON CODE
+       </div>
+
+       <div style="font-size:24px; font-weight:700;
+         color:#ffffff; margin:6px 0;">
+         ${offer.code}
+       </div>
+
+       <div style="font-size:14px; color:#f59e0b;
+         font-weight:600;">
+         ${discountLabel} • Valid until ${expiryStr}
+       </div>
+
      </div>`,
+
     'You received this offer because marketing emails are enabled in your ApexAuto profile. You can opt out anytime in Profile Settings.'
   );
 
@@ -334,9 +446,9 @@ Valid Until: ${expiryStr}`;
   });
 }
 
-
 // ==========================================
 // 4. MAINTENANCE REMINDER EMAIL
+// Scheduled vehicle reminders
 // ==========================================
 
 async function sendMaintenanceReminderEmail({
@@ -345,27 +457,51 @@ async function sendMaintenanceReminderEmail({
   vehicle,
   reminder,
 }) {
-  const vehicleName = `${vehicle.make} ${vehicle.model} (${vehicle.registrationNumber})`;
+  const vehicleName =
+    `${vehicle.make} ${vehicle.model} (${vehicle.registrationNumber})`;
 
-  const subject = `Maintenance Reminder for ${vehicle.registrationNumber} — ApexAuto`;
+  const subject =
+    `Maintenance Reminder for ${vehicle.registrationNumber} — ApexAuto`;
 
   const text = `Hello ${customerName},
 
 This is a scheduled maintenance reminder for your ${vehicleName}.
+
 ${reminder.message}
+
 Current Odometer: ${vehicle.odometerReading} km.
 
 Book your next service at ApexAuto Service Centre to keep your warranty and maintenance passport up to date.`;
 
   const html = wrapHtmlLayout(
     'Scheduled Maintenance Reminder',
+
     `<p>Hello <strong>${customerName}</strong>,</p>
-     <p>Your vehicle <strong>${vehicleName}</strong> has an upcoming or due maintenance check:</p>
-     <div style="margin:16px 0; padding:14px; background:#0f172a; border-left:4px solid #f59e0b; border-radius:6px;">
-       <p style="margin:0; font-weight:600; color:#ffffff;">${reminder.message}</p>
-       <p style="margin:6px 0 0; font-size:13px; color:#94a3b8;">Recorded Odometer: ${vehicle.odometerReading.toLocaleString('en-IN')} km</p>
+
+     <p>Your vehicle <strong>${vehicleName}</strong>
+       has an upcoming or due maintenance check:
+     </p>
+
+     <div style="margin:16px 0; padding:14px;
+       background:#0f172a; border-left:4px solid #f59e0b;
+       border-radius:6px;">
+
+       <p style="margin:0; font-weight:600; color:#ffffff;">
+         ${reminder.message}
+       </p>
+
+       <p style="margin:6px 0 0; font-size:13px;
+         color:#94a3b8;">
+         Recorded Odometer:
+         ${vehicle.odometerReading.toLocaleString('en-IN')} km
+       </p>
+
      </div>
-     <p>Log in to your ApexAuto Customer Dashboard to schedule a convenient service slot.</p>`,
+
+     <p>Log in to your ApexAuto Customer Dashboard
+       to schedule a convenient service slot.
+     </p>`,
+
     'You can manage maintenance reminder email preferences anytime in your ApexAuto profile.'
   );
 
@@ -378,9 +514,9 @@ Book your next service at ApexAuto Service Centre to keep your warranty and main
   });
 }
 
-
 // ==========================================
 // EXPORTS
+// Keep existing function names unchanged.
 // ==========================================
 
 module.exports = {
