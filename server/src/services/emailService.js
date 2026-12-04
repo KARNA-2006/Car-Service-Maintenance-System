@@ -1,5 +1,5 @@
-const nodemailer = require('nodemailer');
-const config = require('../config/env');
+
+const { Resend } = require('resend');
 
 const ALLOWED_EMAIL_CATEGORIES = Object.freeze({
   OTP: 'OTP',
@@ -8,30 +8,28 @@ const ALLOWED_EMAIL_CATEGORIES = Object.freeze({
   MAINTENANCE_REMINDER: 'MAINTENANCE_REMINDER',
 });
 
-let cachedTransporter = null;
+let resendClient = null;
 
-function getTransporter() {
-  if (!config.isSmtpConfigured()) {
+// Create Resend client only when first required.
+function getResendClient() {
+  const apiKey = process.env.RESEND_API_KEY;
+
+  if (!apiKey) {
     return null;
   }
 
-  if (!cachedTransporter) {
-    cachedTransporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: Number(process.env.SMTP_PORT) || 587,
-      secure: String(process.env.SMTP_SECURE).toLowerCase() === 'true',
-      auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS,
-      },
-    });
+  if (!resendClient) {
+    resendClient = new Resend(apiKey);
   }
 
-  return cachedTransporter;
+  return resendClient;
 }
 
 function getEmailFrom() {
-  return process.env.EMAIL_FROM || 'ApexAuto Service Centre <no-reply@apexauto.local>';
+  return (
+    process.env.EMAIL_FROM ||
+    'ApexAuto Service Centre <onboarding@resend.dev>'
+  );
 }
 
 function wrapHtmlLayout(title, bodyHtml, footerNote) {
@@ -54,39 +52,84 @@ function wrapHtmlLayout(title, bodyHtml, footerNote) {
 }
 
 /**
- * Strictly enforces the 4-category email policy:
- * OTP, INVOICE, PROMOTION, MAINTENANCE_REMINDER.
+ * Central email delivery function.
+ * Supports only four approved email categories.
+ * Uses Resend API instead of SMTP/Nodemailer.
  */
-async function sendPolicyEmail({ category, to, subject, html, text, attachments = [] }) {
+async function sendPolicyEmail({
+  category,
+  to,
+  subject,
+  html,
+  text,
+  attachments = [],
+}) {
   if (!Object.values(ALLOWED_EMAIL_CATEGORIES).includes(category)) {
-    throw new Error(`Email policy violation: category "${category}" is strictly forbidden.`);
+    throw new Error(
+      `Email policy violation: category "${category}" is strictly forbidden.`
+    );
   }
 
-  const transporter = getTransporter();
-  if (!transporter) {
+  const resend = getResendClient();
+
+  if (!resend) {
     return {
       sent: false,
       skipped: true,
-      reason: 'SMTP credentials are not configured',
+      reason: 'Resend API key is not configured',
     };
   }
 
   try {
-    const info = await transporter.sendMail({
+    // Convert PDF buffers into Base64 for Resend.
+    const resendAttachments = attachments.map((attachment) => ({
+      filename: attachment.filename,
+      content: Buffer.isBuffer(attachment.content)
+        ? attachment.content.toString('base64')
+        : attachment.content,
+      contentType: attachment.contentType,
+    }));
+
+    const { data, error } = await resend.emails.send({
       from: getEmailFrom(),
-      to,
+      to: Array.isArray(to) ? to : [to],
       subject,
       html,
       text,
-      attachments,
+      ...(resendAttachments.length > 0
+        ? { attachments: resendAttachments }
+        : {}),
     });
+
+    if (error) {
+      console.error(
+        `Email send error (${category} to ${to}):`,
+        error.message
+      );
+
+      return {
+        sent: false,
+        skipped: false,
+        reason: error.message,
+      };
+    }
+
+    console.log(
+      `Email sent successfully (${category} to ${to}):`,
+      data?.id
+    );
+
     return {
       sent: true,
       skipped: false,
-      messageId: info.messageId,
+      messageId: data?.id,
     };
   } catch (error) {
-    console.error(`Email send error (${category} to ${to}):`, error.message);
+    console.error(
+      `Email send error (${category} to ${to}):`,
+      error.message
+    );
+
     return {
       sent: false,
       skipped: false,
@@ -95,17 +138,38 @@ async function sendPolicyEmail({ category, to, subject, html, text, attachments 
   }
 }
 
-async function sendOtpEmail({ to, name, otp, expiresInMinutes = 10, purpose = 'verification' }) {
+
+// ==========================================
+// 1. OTP EMAIL
+// ==========================================
+
+async function sendOtpEmail({
+  to,
+  name,
+  otp,
+  expiresInMinutes = 10,
+  purpose = 'verification',
+}) {
   const isPasswordReset = purpose === 'password-reset';
+
   const subject = isPasswordReset
     ? 'Your ApexAuto Password Reset OTP'
     : 'Your ApexAuto Verification OTP';
-  const headerTitle = isPasswordReset ? 'Password Reset' : 'Account Verification';
+
+  const headerTitle = isPasswordReset
+    ? 'Password Reset'
+    : 'Account Verification';
+
   const actionLine = isPasswordReset
     ? 'Use the one-time password (OTP) below to reset your ApexAuto password:'
     : 'Use the one-time password (OTP) below to verify your ApexAuto account:';
 
-  const text = `Hello ${name},\n\nYour ${isPasswordReset ? 'password reset' : 'verification'} OTP is: ${otp}\nThis code expires in ${expiresInMinutes} minutes.\nIf you did not request this code, please ignore this email.`;
+  const text = `Hello ${name},
+
+Your ${isPasswordReset ? 'password reset' : 'verification'} OTP is: ${otp}
+This code expires in ${expiresInMinutes} minutes.
+If you did not request this code, please ignore this email.`;
+
   const html = wrapHtmlLayout(
     headerTitle,
     `<p>Hello <strong>${name}</strong>,</p>
@@ -126,14 +190,44 @@ async function sendOtpEmail({ to, name, otp, expiresInMinutes = 10, purpose = 'v
   });
 }
 
-async function sendInvoiceEmail({ to, customerName, invoice, vehicle, pdfBuffer }) {
+
+// ==========================================
+// 2. INVOICE EMAIL
+// ==========================================
+
+async function sendInvoiceEmail({
+  to,
+  customerName,
+  invoice,
+  vehicle,
+  pdfBuffer,
+}) {
   const reg = vehicle?.registrationNumber || 'Vehicle';
+
   const subject = `Invoice ${invoice.invoiceNumber} — ApexAuto Service Centre`;
+
   const itemsText = invoice.items
-    .map((item) => `- ${item.title} (x${item.quantity}): Rs. ${item.lineTotal.toFixed(2)}`)
+    .map(
+      (item) =>
+        `- ${item.title} (x${item.quantity}): Rs. ${item.lineTotal.toFixed(2)}`
+    )
     .join('\n');
 
-  const text = `Hello ${customerName},\n\nThank you for servicing your ${reg} with ApexAuto Service Centre.\n\nInvoice Number: ${invoice.invoiceNumber}\nSubtotal: Rs. ${invoice.subtotal.toFixed(2)}\nDiscount: Rs. ${invoice.discountTotal.toFixed(2)}\nTax (${invoice.taxRate}%): Rs. ${invoice.taxAmount.toFixed(2)}\nGrand Total: Rs. ${invoice.grandTotal.toFixed(2)}\nAmount Paid: Rs. ${invoice.amountPaid.toFixed(2)}\nBalance Due: Rs. ${invoice.balanceDue.toFixed(2)}\nStatus: ${invoice.paymentStatus}\n\nItems:\n${itemsText}`;
+  const text = `Hello ${customerName},
+
+Thank you for servicing your ${reg} with ApexAuto Service Centre.
+
+Invoice Number: ${invoice.invoiceNumber}
+Subtotal: Rs. ${invoice.subtotal.toFixed(2)}
+Discount: Rs. ${invoice.discountTotal.toFixed(2)}
+Tax (${invoice.taxRate}%): Rs. ${invoice.taxAmount.toFixed(2)}
+Grand Total: Rs. ${invoice.grandTotal.toFixed(2)}
+Amount Paid: Rs. ${invoice.amountPaid.toFixed(2)}
+Balance Due: Rs. ${invoice.balanceDue.toFixed(2)}
+Status: ${invoice.paymentStatus}
+
+Items:
+${itemsText}`;
 
   const itemsRows = invoice.items
     .map(
@@ -190,12 +284,33 @@ async function sendInvoiceEmail({ to, customerName, invoice, vehicle, pdfBuffer 
   });
 }
 
-async function sendPromotionalEmail({ to, customerName, offer }) {
+
+// ==========================================
+// 3. PROMOTIONAL EMAIL
+// ==========================================
+
+async function sendPromotionalEmail({
+  to,
+  customerName,
+  offer,
+}) {
   const discountLabel =
-    offer.discountType === 'percentage' ? `${offer.discountValue}% OFF` : `Rs. ${offer.discountValue} OFF`;
+    offer.discountType === 'percentage'
+      ? `${offer.discountValue}% OFF`
+      : `Rs. ${offer.discountValue} OFF`;
+
   const expiryStr = new Date(offer.expiryDate).toLocaleDateString('en-IN');
+
   const subject = `${offer.name} (${discountLabel}) — ApexAuto Special Offer`;
-  const text = `Hello ${customerName},\n\n${offer.name}\n${offer.description}\n\nUse Coupon Code: ${offer.code}\nDiscount: ${discountLabel}\nValid Until: ${expiryStr}`;
+
+  const text = `Hello ${customerName},
+
+${offer.name}
+${offer.description}
+
+Use Coupon Code: ${offer.code}
+Discount: ${discountLabel}
+Valid Until: ${expiryStr}`;
 
   const html = wrapHtmlLayout(
     'Exclusive Service Offer',
@@ -219,10 +334,28 @@ async function sendPromotionalEmail({ to, customerName, offer }) {
   });
 }
 
-async function sendMaintenanceReminderEmail({ to, customerName, vehicle, reminder }) {
+
+// ==========================================
+// 4. MAINTENANCE REMINDER EMAIL
+// ==========================================
+
+async function sendMaintenanceReminderEmail({
+  to,
+  customerName,
+  vehicle,
+  reminder,
+}) {
   const vehicleName = `${vehicle.make} ${vehicle.model} (${vehicle.registrationNumber})`;
+
   const subject = `Maintenance Reminder for ${vehicle.registrationNumber} — ApexAuto`;
-  const text = `Hello ${customerName},\n\nThis is a scheduled maintenance reminder for your ${vehicleName}.\n${reminder.message}\nCurrent Odometer: ${vehicle.odometerReading} km.\n\nBook your next service at ApexAuto Service Centre to keep your warranty and maintenance passport up to date.`;
+
+  const text = `Hello ${customerName},
+
+This is a scheduled maintenance reminder for your ${vehicleName}.
+${reminder.message}
+Current Odometer: ${vehicle.odometerReading} km.
+
+Book your next service at ApexAuto Service Centre to keep your warranty and maintenance passport up to date.`;
 
   const html = wrapHtmlLayout(
     'Scheduled Maintenance Reminder',
@@ -244,6 +377,11 @@ async function sendMaintenanceReminderEmail({ to, customerName, vehicle, reminde
     text,
   });
 }
+
+
+// ==========================================
+// EXPORTS
+// ==========================================
 
 module.exports = {
   ALLOWED_EMAIL_CATEGORIES,
