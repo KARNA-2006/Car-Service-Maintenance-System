@@ -1,6 +1,3 @@
-
-const { Resend } = require('resend');
-
 const ALLOWED_EMAIL_CATEGORIES = Object.freeze({
   OTP: 'OTP',
   INVOICE: 'INVOICE',
@@ -8,28 +5,33 @@ const ALLOWED_EMAIL_CATEGORIES = Object.freeze({
   MAINTENANCE_REMINDER: 'MAINTENANCE_REMINDER',
 });
 
-let resendClient = null;
+const BREVO_API_URL = 'https://api.brevo.com/v3/smtp/email';
 
-// Initialize Resend only once.
-function getResendClient() {
-  const apiKey = process.env.RESEND_API_KEY;
-
-  if (!apiKey) {
-    return null;
-  }
-
-  if (!resendClient) {
-    resendClient = new Resend(apiKey);
-  }
-
-  return resendClient;
+function getBrevoApiKey() {
+  return process.env.BREVO_API_KEY || '';
 }
 
-function getEmailFrom() {
-  return (
-    process.env.EMAIL_FROM ||
-    'ApexAuto Service Centre <onboarding@resend.dev>'
-  );
+function getSenderConfig() {
+  const email = process.env.BREVO_SENDER_EMAIL || process.env.EMAIL_FROM || '';
+  const name = process.env.BREVO_SENDER_NAME || 'ApexAuto Service Centre';
+  return { name, email };
+}
+
+function formatBrevoAttachments(attachments = []) {
+  return attachments
+    .filter((attachment) => attachment && attachment.content)
+    .map((attachment) => {
+      const base64Content = Buffer.isBuffer(attachment.content)
+        ? attachment.content.toString('base64')
+        : typeof attachment.content === 'string'
+          ? Buffer.from(attachment.content).toString('base64')
+          : Buffer.from(attachment.content).toString('base64');
+
+      return {
+        name: attachment.filename,
+        content: base64Content,
+      };
+    });
 }
 
 function wrapHtmlLayout(title, bodyHtml, footerNote) {
@@ -78,7 +80,7 @@ function wrapHtmlLayout(title, bodyHtml, footerNote) {
  * Only four email categories are permitted:
  * OTP, INVOICE, PROMOTION, MAINTENANCE_REMINDER.
  *
- * Uses Resend API instead of Gmail SMTP.
+ * Uses Brevo HTTPS API over port 443.
  */
 async function sendPolicyEmail({
   category,
@@ -88,66 +90,89 @@ async function sendPolicyEmail({
   text,
   attachments = [],
 }) {
-  // Enforce the email policy.
   if (!Object.values(ALLOWED_EMAIL_CATEGORIES).includes(category)) {
     throw new Error(
       `Email policy violation: category "${category}" is strictly forbidden.`
     );
   }
 
-  const resend = getResendClient();
+  const apiKey = getBrevoApiKey();
+  const sender = getSenderConfig();
 
-  // Handle missing API key.
-  if (!resend) {
-    console.error('Resend API key is not configured.');
+  if (!apiKey || !sender.email) {
+    console.error('Brevo API key or sender email is not configured.');
 
     return {
       sent: false,
       skipped: true,
-      reason: 'RESEND_API_KEY is not configured',
+      reason: 'BREVO_API_KEY or BREVO_SENDER_EMAIL is not configured',
     };
   }
 
-  try {
-    const { data, error } = await resend.emails.send({
-      from: getEmailFrom(),
-      to,
-      subject,
-      html,
-      text,
+  const recipients = (Array.isArray(to) ? to : [to])
+    .filter(Boolean)
+    .map((entry) =>
+      typeof entry === 'string'
+        ? { email: entry }
+        : { email: entry.email, name: entry.name }
+    );
 
-      // Supports invoice PDF attachments.
-      attachments: attachments.map((attachment) => ({
-        filename: attachment.filename,
-        content: attachment.content,
-        contentType: attachment.contentType,
-      })),
+  const payload = {
+    sender,
+    to: recipients,
+    subject,
+    htmlContent: html,
+    textContent: text,
+  };
+
+  const formattedAttachments = formatBrevoAttachments(attachments);
+  if (formattedAttachments.length > 0) {
+    payload.attachment = formattedAttachments;
+  }
+
+  try {
+    const response = await fetch(BREVO_API_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'api-key': apiKey,
+      },
+      body: JSON.stringify(payload),
     });
 
-    // Resend can return an API error without throwing.
-    if (error) {
+    const rawText = await response.text();
+    let parsedData = {};
+    try {
+      parsedData = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      parsedData = { raw: rawText };
+    }
+
+    if (!response.ok) {
+      const errorMessage =
+        parsedData.message || rawText || `HTTP ${response.status}`;
       console.error(
-        `Resend email error (${category} to ${to}):`,
-        error.message
+        `Brevo email error (${category} to ${to}):`,
+        errorMessage
       );
 
       return {
         sent: false,
         skipped: false,
-        reason: error.message,
+        reason: errorMessage,
       };
     }
 
+    const messageId = parsedData.messageId || null;
     console.log(
-      `Email sent successfully (${category} to ${to}). Resend ID: ${data.id}`
+      `Email sent successfully (${category} to ${to}). Brevo ID: ${messageId}`
     );
 
     return {
       sent: true,
       skipped: false,
-      messageId: data.id,
+      messageId,
     };
-
   } catch (error) {
     console.error(
       `Email send error (${category} to ${to}):`,
